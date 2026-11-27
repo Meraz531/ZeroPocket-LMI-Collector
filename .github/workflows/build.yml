@@ -1,4 +1,3 @@
-
 name: Build Windows Installer
 
 on:
@@ -10,26 +9,50 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller
 
-      - name: Build application
+      - name: Check Python syntax
+        run: python -m py_compile app.py
+
+      - name: Build standalone application
         run: pyinstaller --noconfirm --clean --onefile --windowed --name ZeroPocketLMICollector app.py
 
+      - name: Verify application executable
+        shell: pwsh
+        run: |
+          $app = "dist/ZeroPocketLMICollector.exe"
+          if (!(Test-Path $app)) { throw "Application executable was not created." }
+          $size = (Get-Item $app).Length
+          Write-Host "Application size: $size bytes"
+          if ($size -lt 5000000) { throw "Application executable is unexpectedly small." }
+
       - name: Install Inno Setup
-        run: choco install innosetup --yes
+        run: choco install innosetup --yes --no-progress
 
       - name: Build installer
         run: iscc installer.iss
 
-      - name: Upload installer
+      - name: Verify installer
+        shell: pwsh
+        run: |
+          $installer = "installer_output/ZeroPocket_LMI_Collector_Installer.exe"
+          if (!(Test-Path $installer)) { throw "Installer was not created." }
+          $size = (Get-Item $installer).Length
+          Write-Host "Installer size: $size bytes"
+          if ($size -lt 5000000) { throw "Installer is unexpectedly small." }
+
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: ZeroPocket-Windows-Installer
-          path: installer_output/*.exe
+          path: installer_output/ZeroPocket_LMI_Collector_Installer.exe
+          if-no-files-found: error
