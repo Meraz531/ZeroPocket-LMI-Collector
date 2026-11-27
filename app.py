@@ -47,7 +47,7 @@ class CollectorApp(tk.Tk):
         self.stat_extracted=tk.StringVar(value="Extracted: 0")
         self.stat_unique=tk.StringVar(value="Unique: 0")
         for var in [self.stat_discovered,self.stat_extracted,self.stat_unique]:
-            ttk.Label(stats,textvariable=var,font=("Segoe UI",10,"bold")).pack(side="left",pad=(0,20))
+            ttk.Label(stats,textvariable=var,font=("Segoe UI",10,"bold")).pack(side="left",padx=(0,20))
         area=ttk.Frame(self,padding=12); area.pack(fill="both",expand=True)
         cols=("title","company","job","location","email","phone","url","snippet")
         self.tree=ttk.Treeview(area,columns=cols,show="headings")
