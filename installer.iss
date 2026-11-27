@@ -1,3 +1,4 @@
+
 [Setup]
 AppId={{7DFAE1F5-91BA-4F6C-BA90-0C5AAB8C927A}
 AppName=Zero Pocket LMI Internet Collector
