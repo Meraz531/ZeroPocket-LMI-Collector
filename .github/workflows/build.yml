@@ -5,54 +5,120 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write   # needed to publish the installer as a GitHub Release
+
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      APP_EXE: ZeroPocketLMICollector.exe
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.12 (64-bit)
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          architecture: 'x64'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pyinstaller
+        run: python -m pip install -r requirements.txt pyinstaller
 
-      - name: Check Python syntax
-        run: python -m py_compile app.py
+      - name: Check Python syntax of every file
+        run: python -m compileall -q app.py lmi tests tools
 
-      - name: Build standalone application
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name ZeroPocketLMICollector app.py
+      - name: Run automated tests (both search modes, extraction, CSV, GUI)
+        run: python -m unittest discover -s tests -t . -v
 
-      - name: Verify application executable
+      - name: Build standalone application (PyInstaller)
+        run: >
+          pyinstaller --noconfirm --clean --onedir --windowed
+          --name ZeroPocketLMICollector --icon assets/zeropocket.ico
+          --add-data "assets;assets" --collect-data certifi app.py
+
+      - name: Verify application files
         shell: pwsh
         run: |
-          $app = "dist/ZeroPocketLMICollector.exe"
-          if (!(Test-Path $app)) { throw "Application executable was not created." }
-          $size = (Get-Item $app).Length
-          Write-Host "Application size: $size bytes"
-          if ($size -lt 5000000) { throw "Application executable is unexpectedly small." }
+          $exe = "dist/ZeroPocketLMICollector/$env:APP_EXE"
+          if (!(Test-Path $exe)) { throw "Application executable was not created." }
+          if (!(Test-Path "dist/ZeroPocketLMICollector/_internal")) { throw "Bundled runtime folder is missing." }
+          $mb = [math]::Round((Get-ChildItem dist/ZeroPocketLMICollector -Recurse | Measure-Object Length -Sum).Sum / 1MB, 1)
+          Write-Host "Application folder size: $mb MB"
+          if ($mb -lt 8) { throw "Application folder is unexpectedly small ($mb MB)." }
+
+      - name: Start-up self-test of the built application (.exe)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "selftest_built.txt"
+          $p = Start-Process "dist/ZeroPocketLMICollector/$env:APP_EXE" -ArgumentList "--selftest","--out",$out -Wait -PassThru
+          if (Test-Path $out) { Get-Content $out }
+          if ($p.ExitCode -ne 0) { throw "Built application self-test FAILED (exit code $($p.ExitCode))." }
+          if (!(Select-String -Path $out -Pattern "SELFTEST OK" -Quiet)) { throw "Self-test did not report OK." }
 
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
 
       - name: Build installer
-        run: iscc installer.iss
-
-      - name: Verify installer
         shell: pwsh
         run: |
-          $installer = "installer_output/ZeroPocket_LMI_Collector_Installer.exe"
-          if (!(Test-Path $installer)) { throw "Installer was not created." }
-          $size = (Get-Item $installer).Length
-          Write-Host "Installer size: $size bytes"
-          if ($size -lt 5000000) { throw "Installer is unexpectedly small." }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { $iscc = (Get-Command iscc -ErrorAction Stop).Source }
+          & $iscc "/DAppVersion=2.0.$env:GITHUB_RUN_NUMBER" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
 
-      - name: Upload Windows installer
+      - name: Verify installer file
+        shell: pwsh
+        run: |
+          $f = "installer_output/ZeroPocket_LMI_Collector_Installer.exe"
+          if (!(Test-Path $f)) { throw "Installer was not created." }
+          $mb = [math]::Round((Get-Item $f).Length / 1MB, 1)
+          Write-Host "Installer size: $mb MB"
+          if ($mb -lt 4 -or $mb -gt 150) { throw "Installer size $mb MB is outside the expected 4-150 MB range." }
+
+      - name: Install silently, launch-test, then uninstall
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "ZPInstalled"
+          $p = Start-Process "installer_output/ZeroPocket_LMI_Collector_Installer.exe" -Wait -PassThru `
+               -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/DIR=$dir","/TASKS=desktopicon"
+          if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)." }
+          $exe = Join-Path $dir $env:APP_EXE
+          if (!(Test-Path $exe)) { throw "Installed application not found at $exe" }
+          if (!(Test-Path (Join-Path $dir "unins000.exe"))) { throw "Uninstaller was not installed." }
+          $desk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Zero Pocket LMI Collector.lnk"
+          $menu = Join-Path ([Environment]::GetFolderPath("Programs")) "Zero Pocket LMI Collector.lnk"
+          if (!(Test-Path $desk)) { throw "Desktop shortcut missing." }
+          if (!(Test-Path $menu)) { throw "Start Menu shortcut missing." }
+          $out = Join-Path $env:RUNNER_TEMP "selftest_installed.txt"
+          $t = Start-Process $exe -ArgumentList "--selftest","--out",$out -Wait -PassThru
+          Get-Content $out
+          if ($t.ExitCode -ne 0) { throw "Installed application self-test FAILED." }
+          Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw "Uninstall did not remove the application." }
+          Write-Host "Install / run / uninstall cycle succeeded."
+
+      - name: Live search diagnostics (informational only, never fails the build)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python tools/live_check.py
+
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZeroPocket-Windows-Installer
           path: installer_output/ZeroPocket_LMI_Collector_Installer.exe
           if-no-files-found: error
+
+      - name: Publish installer as a GitHub Release (direct .exe download)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.${{ github.run_number }}
+          name: Zero Pocket LMI Collector 2.0.${{ github.run_number }}
+          body: "Download **ZeroPocket_LMI_Collector_Installer.exe**, double-click it, and follow the installer."
+          files: installer_output/ZeroPocket_LMI_Collector_Installer.exe
+          fail_on_unmatched_files: true
