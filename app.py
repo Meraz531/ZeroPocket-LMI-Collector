@@ -1,105 +1,120 @@
-self.progress = ttk.Progressbar(self, mode="indeterminate"); self.progress.pack(fill="x", padx=12)
-        self.status = tk.StringVar(value="Ready. Search uses free public search pages; availability may vary.")
-        ttk.Label(self, textvariable=self.status, padding=(12, 5)).pack(fill="x")
-        stats = ttk.Frame(self, padding=(12, 0)); stats.pack(fill="x")
-        self.stat_discovered = tk.StringVar(value="Discovered: 0")
-        self.stat_extracted = tk.StringVar(value="Pages processed: 0")
-        self.stat_unique = tk.StringVar(value="Unique: 0")
-        for var in (self.stat_discovered, self.stat_extracted, self.stat_unique):
-            ttk.Label(stats, textvariable=var, font=("Segoe UI", 10, "bold")).pack(side="left", padx=(0, 20))
-        area = ttk.Frame(self, padding=12); area.pack(fill="both", expand=True)
-        cols = ("company", "job_title", "location", "employment_type", "date_posted", "verification_status", "source_url")
-        self.cols = cols
-        self.tree = ttk.Treeview(area, columns=cols, show="headings")
-        headings = {"company":"Company", "job_title":"Exact job title", "location":"Location", "employment_type":"Employment", "date_posted":"Date posted", "verification_status":"Review status", "source_url":"Original source URL"}
-        widths = {"company":180, "job_title":190, "location":130, "employment_type":120, "date_posted":110, "verification_status":210, "source_url":360}
-        for c in cols:
-            self.tree.heading(c, text=headings[c]); self.tree.column(c, width=widths[c], minwidth=90)
-        vs = ttk.Scrollbar(area, orient="vertical", command=self.tree.yview); hs = ttk.Scrollbar(area, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
-        self.tree.grid(row=0, column=0, sticky="nsew"); vs.grid(row=0, column=1, sticky="ns"); hs.grid(row=1, column=0, sticky="ew")
-        area.rowconfigure(0, weight=1); area.columnconfigure(0, weight=1)
-        bottom = ttk.Frame(self, padding=(12, 0, 12, 12)); bottom.pack(fill="x")
-        ttk.Button(bottom, text="Export CSV", command=self.export).pack(side="left")
-        ttk.Button(bottom, text="Clear results", command=self.clear).pack(side="left", padx=6)
-        ttk.Label(bottom, text="No automated scrape is guaranteed accurate; verify every record against its source.", foreground="#666").pack(side="right")
+"""Zero Pocket LMI Internet Collector - entry point.
 
-    def start(self):
-        q = self.query.get().strip()
-        if not q:
-            messagebox.showinfo("Search required", "Enter a search query first."); return
-        if self.running: return
+Normal start: opens the desktop window.
+    ZeroPocketLMICollector.exe --selftest --out result.txt   (headless checks used by the build pipeline)
+"""
+import os
+import sys
+import tempfile
+import threading
+import traceback
+
+
+def _crash(text: str):
+    try:
+        from lmi.config import data_dir
+        with open(data_dir() / "crash.log", "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+    except Exception:
+        pass
+
+
+def selftest(out_path: str) -> int:
+    lines, ok = [], True
+
+    def step(name, fn):
+        nonlocal ok
         try:
-            limit = max(5, min(100, int(self.limit.get())))
+            detail = fn()
+            lines.append(f"PASS  {name}" + (f" - {detail}" if detail else ""))
         except Exception:
-            limit = 30
-        self.running = True
-        self.start_btn.config(state="disabled"); self.stop_btn.config(state="normal")
-        self.progress.start(10); self.status.set("Trying free search sources...")
-        threading.Thread(target=self.worker, args=(q, limit), daemon=True).start()
+            ok = False
+            lines.append(f"FAIL  {name}\n{traceback.format_exc()}")
 
-    def stop(self):
-        self.running = False; self.status.set("Stopping after the current page...")
+    tmp = tempfile.mkdtemp(prefix="zp_selftest_")
+    os.environ["ZP_LMI_DATA_DIR"] = tmp
 
-    def worker(self, query, limit):
+    def imports():
+        import bs4, requests, certifi, sqlite3, tkinter  # noqa: F401
+        import lmi.gui, lmi.pipeline, lmi.search, lmi.extract, lmi.db, lmi.http  # noqa: F401
+        return f"requests {requests.__version__}, bs4 {bs4.__version__}"
+
+    def tls_bundle():
+        import certifi
+        assert os.path.exists(certifi.where()), "CA bundle missing"
+        return "CA bundle present"
+
+    def extraction():
+        from lmi.extract import jsonld_blocks, find_jobpostings, job_from_jsonld, make_soup
+        html = ('<script type="application/ld+json">{"@type":"JobPosting","title":"Analyst","validThrough":"2099-01-01",'
+                '"hiringOrganization":{"name":"X"},"description":"<p>Hi</p>"}</script>')
+        jp = find_jobpostings(jsonld_blocks(make_soup(html)))
+        j = job_from_jsonld(jp[0], "https://x.test/j")
+        assert j["designation"] == "Analyst" and j["expiry_status"] == "Active"
+
+    def database_and_csv():
+        from lmi.db import Database, export_csv
+        from lmi.config import JOB_FIELDS
+        db = Database(os.path.join(tmp, "t.db"))
+        sid = db.create_session("company", "t", {})
+        db.upsert_record(sid, "job", "k", {"designation": "A", "verification_status": "Verified"})
+        p = os.path.join(tmp, "x.csv")
+        assert export_csv(db.get_records(sid, "job"), JOB_FIELDS, p) == 1
+        assert open(p, encoding="utf-8-sig").read().startswith("company,designation")
+
+    def search_parsers():
+        from lmi.search import BingHTML, DuckDuckGoHTML
+        h = BingHTML().parse('<li class="b_algo"><h2><a href="https://a.com.bd/">A Co</a></h2></li>')
+        assert h and h[0].url == "https://a.com.bd/"
+        d = DuckDuckGoHTML().parse('<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fb.com%2F">B</a>')
+        assert d and d[0].url == "https://b.com/"
+
+    def gui():
+        from lmi.db import Database
+        from lmi.gui import App
+        app = App(Database(os.path.join(tmp, "g.db")))
+        app.update_idletasks()
+        app.update()
+        app.destroy()
+
+    for n, f in (("imports", imports), ("tls certificates", tls_bundle), ("extraction", extraction),
+                 ("database + CSV export", database_and_csv), ("search parsers", search_parsers), ("GUI window", gui)):
+        step(n, f)
+    lines.append("SELFTEST " + ("OK" if ok else "FAILED"))
+    text = "\n".join(lines)
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        print(text)
+    return 0 if ok else 1
+
+
+def main():
+    if "--selftest" in sys.argv:
+        out = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else ""
+        sys.exit(selftest(out))
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    sys.excepthook = lambda *a: _crash("".join(traceback.format_exception(*a)))
+    threading.excepthook = lambda a: _crash("".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+    try:
+        from lmi.gui import App
+        App().mainloop()
+    except Exception:
+        _crash(traceback.format_exc())
         try:
-            results, note = discover(query, limit)
-            self.events.put(("discovered", len(results)))
-            self.events.put(("status", note))
-            for i, (title, url, snippet, provider) in enumerate(results, 1):
-                if not self.running: break
-                if url in self.seen: continue
-                self.events.put(("status", f"Processing {i}/{len(results)}: {url}"))
-                row = extract_page(title, url, snippet, provider, query)
-                self.events.put(("row", row))
-                time.sleep(1.0)
-            self.events.put(("done", "Collection finished. Review source URLs and export CSV."))
-        except Exception as exc:
-            self.events.put(("error", str(exc)))
-        finally:
-            self.running = False
-
-    def _poll(self):
-        try:
-            while True:
-                kind, data = self.events.get_nowait()
-                if kind == "discovered": self.stat_discovered.set(f"Discovered: {data}")
-                elif kind == "row":
-                    key = data["source_url"].lower()
-                    if key not in self.seen:
-                        self.seen.add(key); self.rows.append(data)
-                        self.tree.insert("", "end", values=tuple(data.get(k, "") for k in self.cols))
-                        self.stat_extracted.set(f"Pages processed: {len(self.rows)}")
-                        self.stat_unique.set(f"Unique: {len(self.seen)}")
-                elif kind == "status": self.status.set(data)
-                elif kind == "error":
-                    self.status.set("Search failed. See details.")
-                    messagebox.showerror("Search failed", data)
-                elif kind == "done": self.status.set(data)
-        except queue.Empty:
+            from tkinter import messagebox, Tk
+            r = Tk(); r.withdraw()
+            messagebox.showerror("Zero Pocket LMI Collector", "The application could not start.\nDetails were saved to crash.log in "
+                                 "%LOCALAPPDATA%\\ZeroPocketLMI.")
+        except Exception:
             pass
-        if not self.running:
-            self.progress.stop(); self.start_btn.config(state="normal"); self.stop_btn.config(state="disabled")
-        self.after(150, self._poll)
-
-    def export(self):
-        if not self.rows:
-            messagebox.showinfo("No data", "Collect some results first."); return
-        path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV files", "*.csv")], initialfile="ZeroPocket_LMI_Collected.csv")
-        if not path: return
-        try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.DictWriter(f, fieldnames=list(self.rows[0].keys())); writer.writeheader(); writer.writerows(self.rows)
-            messagebox.showinfo("Export complete", f"Saved {len(self.rows)} pages to:\n{path}")
-        except Exception as exc:
-            messagebox.showerror("Export failed", str(exc))
-
-    def clear(self):
-        self.rows, self.seen = [], set()
-        for item in self.tree.get_children(): self.tree.delete(item)
-        self.stat_discovered.set("Discovered: 0"); self.stat_extracted.set("Pages processed: 0"); self.stat_unique.set("Unique: 0")
-        self.status.set("Results cleared.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    CollectorApp().mainloop()
+    main()
