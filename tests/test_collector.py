@@ -26,7 +26,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.web.state.__init__()
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(os.path.join(self.tmp.name, "t.db"))
         self.events = []
 
