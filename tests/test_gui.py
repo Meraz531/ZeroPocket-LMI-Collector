@@ -25,7 +25,7 @@ class GuiTests(unittest.TestCase):
         from lmi.db import Database
         from lmi.http import Fetcher
         self.gui = gui
-        self.tmp = tempfile.TemporaryDirectory()
+       self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         web = self.web
         web.state.__init__()
         orig = gui.Collector
